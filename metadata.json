@@ -1,0 +1,8 @@
+{
+  "name": "OpenAGI-TS: Autonomous Agent Framework",
+  "description": "A robust, multi-agent autonomous framework featuring planning, task decomposition, tool integration, and reflection engines powered by Gemini AI.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
