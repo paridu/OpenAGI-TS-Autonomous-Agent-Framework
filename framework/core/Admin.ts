@@ -1,7 +1,8 @@
 
-import { LifecycleStage, ExecutionState, Task } from "../../types";
+import { LifecycleStage, ExecutionState, Task, MatrixItem } from "../../types";
 import { Planner } from "./Planner";
 import { llmSearch, llmReason } from "../llm/geminiAdapter";
+import { Type } from "@google/genai";
 
 export class Admin {
   private planner: Planner;
@@ -19,74 +20,99 @@ export class Admin {
   }
 
   async autoPilot() {
-    this.onUpdate({ isProcessing: true, currentStage: LifecycleStage.AUTO_INIT, tasks: [], logs: [] });
-    this.log(LifecycleStage.AUTO_INIT, "กำลังค้นหาหุ้น S&P 500 ที่มีสัญญาณเด่นที่สุดในวันนี้...");
+    this.onUpdate({ isProcessing: true, currentStage: LifecycleStage.AUTO_INIT, tasks: [], matrix: [], logs: [] });
+    this.log(LifecycleStage.AUTO_INIT, "กำลังค้นหาหุ้นที่มีความเคลื่อนไหวสูงสุดเพื่อทำ Eisenhower Matrix...");
     
     try {
-      const trendPrompt = `วิเคราะห์ตลาดวันนี้และเลือกหุ้น S&P 500 มา 3-5 ตัวที่มีความเคลื่อนไหวน่าสนใจที่สุด 
-      กำหนดเป้าหมายการลงทุนที่ชัดเจน โดยระบุชื่อหุ้นและสิ่งที่ต้องทำ (ซื้อ/ขาย/ถือ) เพื่อให้เอไอวิจัยเชิงลึกต่อได้ 
-      กรุณาสรุปเป้าหมายสั้นๆ เป็นภาษาไทย เช่น "วิเคราะห์สัญญาณ ซื้อ หุ้น NVDA และ AAPL ในวันนี้"`;
+      const trendPrompt = `วิเคราะห์ตลาดวันนี้และเลือกหุ้นมา 4-6 ตัวที่มีคุณสมบัติแตกต่างกัน (เช่น หุ้นปั่น, หุ้นพื้นฐานแกร่ง, หุ้นกำลังพักตัว) 
+      เพื่อให้ระบบนำมาทำ Eisenhower Matrix เปรียบเทียบความเร่งด่วนและความสำคัญ 
+      กรุณาสรุปเป้าหมายสั้นๆ เป็นภาษาไทย เช่น "วิเคราะห์และจัดกลุ่มหุ้น AAPL, TSLA, NVDA, GME, KO เข้าสู่ Eisenhower Matrix"`;
       
-      const { text: autoGoal } = await llmSearch(trendPrompt, "คุณคือหัวหน้านักกลยุทธ์การลงทุนที่เน้นผลกำไรและคำแนะนำที่ชัดเจน (Actionable Advice)");
+      const { text: autoGoal } = await llmSearch(trendPrompt, "คุณคือหัวหน้านักกลยุทธ์การลงทุน");
       
       this.log(LifecycleStage.RECEIVE_GOAL, `เป้าหมายเชิงรุก: ${autoGoal}`);
       await this.run(autoGoal);
     } catch (error: any) {
-      this.log(LifecycleStage.DECIDE_NEXT_STEP, `ระบบออโต้ไพลอตล้มเหลว: ${error.message}`);
+      this.log(LifecycleStage.DECIDE_NEXT_STEP, `ระบบล้มเหลว: ${error.message}`);
       this.onUpdate({ isProcessing: false });
     }
   }
 
   async run(goal: string) {
-    this.onUpdate({ goal, isProcessing: true, currentStage: LifecycleStage.RECEIVE_GOAL });
+    this.onUpdate({ goal, isProcessing: true, currentStage: LifecycleStage.RECEIVE_GOAL, matrix: [] });
 
     try {
-      this.log(LifecycleStage.PLAN, "กำลังวางโครงสร้างการตัดสินใจ ซื้อ/ขาย/ถือ...");
-      this.onUpdate({ currentStage: LifecycleStage.PLAN });
-      
+      this.log(LifecycleStage.PLAN, "กำลังวางโครงสร้างการวิเคราะห์เพื่อแยกประเภทหุ้น...");
       const tasks = await this.planner.decomposeGoal(goal);
       this.onUpdate({ tasks, currentStage: LifecycleStage.DECOMPOSE });
-      this.log(LifecycleStage.DECOMPOSE, `สร้างแผนงานวิเคราะห์ ${tasks.length} ขั้นตอน`);
 
-      await this.executionLoop(tasks);
+      const completedTasks = await this.executionLoop(tasks);
+      await this.generateMatrix(completedTasks);
     } catch (error: any) {
       this.log(LifecycleStage.DECIDE_NEXT_STEP, `เกิดข้อผิดพลาด: ${error.message}`);
       this.onUpdate({ isProcessing: false });
     }
   }
 
-  private async executionLoop(initialTasks: Task[]) {
+  private async executionLoop(initialTasks: Task[]): Promise<Task[]> {
     let tasks = [...initialTasks];
     this.onUpdate({ tasks });
 
     for (let i = 0; i < tasks.length; i++) {
       const task = tasks[i];
-      this.onUpdate({ currentStage: LifecycleStage.EXECUTE });
-      
       tasks[i] = { ...task, status: 'running' };
-      this.onUpdate({ tasks: [...tasks] });
-      
-      this.log(LifecycleStage.EXECUTE, `กำลังวิเคราะห์สัญญาณ: ${task.title}`);
+      this.onUpdate({ tasks: [...tasks], currentStage: LifecycleStage.EXECUTE });
+      this.log(LifecycleStage.EXECUTE, `กำลังประมวลผล: ${task.title}`);
       
       try {
         const { text: result, sources } = await llmSearch(
-          `ภารกิจ: ${task.description}. 
-          คำสั่ง: สรุปผลลัพธ์ให้เข้าใจง่ายที่สุด โดยต้องมีหัวข้อ "คำแนะนำวันนี้:" (ระบุว่า ซื้อ, ขาย หรือ ถือ) 
-          พร้อมบอก "เหตุผลสั้นๆ" และ "ราคาที่ควรขยับ" (ถ้ามี) สื่อสารเป็นภาษาไทยแบบสรุปเข้มข้น`, 
-          "คุณคือ AI นักวิเคราะห์หุ้นที่ให้คำแนะนำตรงไปตรงมา ไม่กำกวม"
+          `วิจัยข้อมูลสำหรับ: ${task.description}. เน้นข้อมูลที่บ่งบอกถึง "ความสำคัญต่อพอร์ต (Importance)" และ "ความเร่งด่วนของจังหวะเวลา (Urgency)"`, 
+          "คุณคือ AI นักวิเคราะห์หุ้นเชิงลึก"
         );
         
         tasks[i] = { ...tasks[i], status: 'completed', output: result, sources };
         this.onUpdate({ tasks: [...tasks] });
-        this.log(LifecycleStage.OBSERVE, `เสร็จสิ้นภารกิจ ${task.title} พบข้อมูลสำคัญสำหรับการตัดสินใจ`);
       } catch (err) {
         tasks[i] = { ...tasks[i], status: 'failed' };
         this.onUpdate({ tasks: [...tasks] });
       }
     }
+    return tasks;
+  }
 
-    this.onUpdate({ currentStage: LifecycleStage.REFLECT });
-    this.log(LifecycleStage.REFLECT, "สรุปกลยุทธ์ทำกำไรวันนี้เรียบร้อยแล้ว ตรวจสอบที่กราฟงาน");
-    this.onUpdate({ isProcessing: false, currentStage: LifecycleStage.DECIDE_NEXT_STEP });
+  private async generateMatrix(completedTasks: Task[]) {
+    this.onUpdate({ currentStage: LifecycleStage.GENERATE_MATRIX });
+    this.log(LifecycleStage.GENERATE_MATRIX, "กำลังสรุปผลวิเคราะห์เข้าสู่ Eisenhower Matrix...");
+
+    const outputs = completedTasks.map(t => `${t.title}: ${t.output}`).join("\n\n");
+    const matrixSchema = {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          symbol: { type: Type.STRING },
+          quadrant: { type: Type.INTEGER, description: "1: Do Now, 2: Plan, 3: Delegate/Watch, 4: Avoid" },
+          reason: { type: Type.STRING },
+          action: { type: Type.STRING }
+        },
+        required: ["symbol", "quadrant", "reason", "action"]
+      }
+    };
+
+    const prompt = `จากข้อมูลการวิเคราะห์ต่อไปนี้:\n${outputs}\n\nจงจัดกลุ่มหุ้นทั้งหมดลงใน Eisenhower Matrix (1-4) 
+    โดยใช้เกณฑ์:
+    - Quadrant 1 (สำคัญมาก & เร่งด่วน): พื้นฐานดี + มีสัญญาณซื้อทันที
+    - Quadrant 2 (สำคัญแต่ไม่เร่งด่วน): พื้นฐานดี + ถือยาวสะสมได้
+    - Quadrant 3 (ไม่สำคัญแต่เร่งด่วน): หุ้นเก็งกำไรระยะสั้นตามข่าว
+    - Quadrant 4 (ไม่สำคัญ & ไม่เร่งด่วน): หุ้นเสี่ยงสูง พื้นฐานไม่ดี หรือสัญญาณลบ`;
+
+    try {
+      const matrixData = await llmReason(prompt, "คุณคือหัวหน้าฝ่ายจัดพอร์ตการลงทุนที่เฉียบคม", matrixSchema);
+      this.onUpdate({ matrix: matrixData, isProcessing: false, currentStage: LifecycleStage.REFLECT });
+      this.log(LifecycleStage.REFLECT, "Eisenhower Matrix พร้อมใช้งานแล้ว");
+    } catch (e) {
+      this.log(LifecycleStage.DECIDE_NEXT_STEP, "ไม่สามารถสร้าง Matrix ได้");
+      this.onUpdate({ isProcessing: false });
+    }
   }
 }

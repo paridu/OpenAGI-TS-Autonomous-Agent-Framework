@@ -16,6 +16,7 @@ export enum LifecycleStage {
   EXECUTE = 'execute',
   OBSERVE = 'observe',
   REFLECT = 'reflect',
+  GENERATE_MATRIX = 'generate_matrix',
   UPDATE_MEMORY = 'update_memory',
   DECIDE_NEXT_STEP = 'decide_next_step'
 }
@@ -35,6 +36,23 @@ export interface Task {
   output?: string;
   retryCount: number;
   sources?: GroundingSource[];
+}
+
+export interface MatrixItem {
+  symbol: string;
+  quadrant: 1 | 2 | 3 | 4; // 1: Urgent/Important, 2: Not Urgent/Important, etc.
+  reason: string;
+  action: string;
+}
+
+export interface ExecutionState {
+  goal: string;
+  currentStage: LifecycleStage;
+  tasks: Task[];
+  matrix: MatrixItem[];
+  logs: LogEntry[];
+  memory: MemoryEntry[];
+  isProcessing: boolean;
 }
 
 export interface ChatMessage {
@@ -57,13 +75,4 @@ export interface LogEntry {
   agentId?: string;
   message: string;
   data?: any;
-}
-
-export interface ExecutionState {
-  goal: string;
-  currentStage: LifecycleStage;
-  tasks: Task[];
-  logs: LogEntry[];
-  memory: MemoryEntry[];
-  isProcessing: boolean;
 }

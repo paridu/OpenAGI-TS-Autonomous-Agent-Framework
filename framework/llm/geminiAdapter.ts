@@ -2,6 +2,9 @@ import { GoogleGenAI, Type, Modality } from "@google/genai";
 
 const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
+// ตัวแปรสำหรับจัดการ Singleton Audio Playback
+let activeAudioContext: AudioContext | null = null;
+
 // การตอบกลับแบบใช้เหตุผลทั่วไป
 export const llmReason = async (prompt: string, systemInstruction: string, responseSchema?: any) => {
   const config: any = { systemInstruction, temperature: 0.2 };
@@ -57,9 +60,20 @@ export const llmLite = async (prompt: string) => {
   return response.text;
 };
 
+// หยุดเสียงที่กำลังเล่นอยู่
+export const llmStopSpeak = () => {
+  if (activeAudioContext) {
+    activeAudioContext.close().catch(() => {});
+    activeAudioContext = null;
+  }
+};
+
 // gemini-2.5-flash-preview-tts สำหรับการสร้างเสียงพูด
-export const llmSpeak = async (text: string) => {
+export const llmSpeak = async (text: string): Promise<void> => {
   try {
+    // หยุดเสียงเก่าก่อนเริ่มอันใหม่
+    llmStopSpeak();
+
     const response = await ai.models.generateContent({
       model: "gemini-2.5-flash-preview-tts",
       contents: [{ parts: [{ text }] }],
@@ -77,18 +91,36 @@ export const llmSpeak = async (text: string) => {
     }
   } catch (e) {
     console.error("TTS Error:", e);
+    throw e;
   }
 };
 
 // ฟังก์ชันช่วยจัดการเสียง
-async function playAudioFromBase64(base64: string) {
-  const ctx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
-  const bytes = decodeBase64(base64);
-  const buffer = await decodeAudioData(bytes, ctx, 24000, 1);
-  const source = ctx.createBufferSource();
-  source.buffer = buffer;
-  source.connect(ctx.destination);
-  source.start();
+async function playAudioFromBase64(base64: string): Promise<void> {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+      activeAudioContext = ctx;
+
+      const bytes = decodeBase64(base64);
+      const buffer = await decodeAudioData(bytes, ctx, 24000, 1);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      
+      source.onended = () => {
+        if (activeAudioContext === ctx) {
+          ctx.close().catch(() => {});
+          activeAudioContext = null;
+        }
+        resolve();
+      };
+      
+      source.start();
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 function decodeBase64(base64: string) {
